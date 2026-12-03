@@ -333,6 +333,7 @@
  :leader :prefix ("e" . "custom") ;; 自定义的快捷键
  :desc "search node roam" "f" #'org-roam-node-find ;; 搜索 roam-node
  :desc "insert node roam" "i" #'org-roam-node-insert ;; 插入 roam-node
+ :desc "search by tag" "n" #'my/org-roam-find-by-tag ;; 插入 roam-node
  )
 
 (after! evil-org
@@ -958,6 +959,17 @@
    org-roam-ui-open-on-start t
    )
   )
+
+(defun my/org-roam-find-by-tag ()
+  "按 tag 搜索 org-roam 节点。"
+  (interactive)
+  (let ((tag (completing-read "Tag: " (org-roam-tag-completions))))
+    (org-roam-node-find
+     nil                                  ; other-window
+     nil                                  ; initial-input
+     (lambda (node)                       ; filter-fn
+       (and (org-roam-node-tags node)
+            (member tag (org-roam-node-tags node)))))))
 
 
 ;;---------------------------------------------------------------------------
