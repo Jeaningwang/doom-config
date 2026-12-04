@@ -334,6 +334,7 @@
  :desc "search node roam" "f" #'org-roam-node-find ;; 搜索 roam-node
  :desc "insert node roam" "i" #'org-roam-node-insert ;; 插入 roam-node
  :desc "search by tag" "n" #'my/org-roam-find-by-tag ;; 插入 roam-node
+ :desc "search upstream roam" "u" #'my/org-roam-find-upstream ;; 查找引用了当前文件的上级
  )
 
 (after! evil-org
@@ -970,6 +971,109 @@
      (lambda (node)                       ; filter-fn
        (and (org-roam-node-tags node)
             (member tag (org-roam-node-tags node)))))))
+
+(defun my/org-roam-upstream-entries (&optional file)
+  "返回引用了 FILE 内节点的上游条目列表。
+FILE 默认为当前 buffer 的文件。
+每个条目是一个 plist：
+  :node         发起引用的上游节点（org-roam-node）
+  :file         上游文件路径
+  :target       被引用节点的 id
+  :target-title 被引用节点的标题
+  :point        数据库记录的链接位置
+  :count        该文件引用本文件的次数
+按上游文件去重：同一文件多次引用只保留一条，次数累加。"
+  (let* ((file (or file
+                  (buffer-file-name)
+                  (and (org-roam-node-at-point)
+                       (org-roam-node-file (org-roam-node-at-point)))))
+         (entries nil))
+    (when file
+      (dolist (row (org-roam-db-query
+                    [:select [id] :from nodes :where (= file $s1)] file))
+        (let ((node (org-roam-node-from-id (car row))))
+          (when node
+            (dolist (b (org-roam-backlinks-get node :unique t))
+              (let* ((src (org-roam-backlink-source-node b))
+                     (src-file (org-roam-node-file src))
+                     (target (org-roam-backlink-target-node b))
+                     (old (cl-find-if
+                           (lambda (e) (equal (plist-get e :file) src-file))
+                           entries)))
+                (if old
+                    (cl-incf (plist-get old :count))
+                  (push (list :node src
+                              :file src-file
+                              :target (org-roam-node-id target)
+                              :target-title (org-roam-node-title target)
+                              :point (org-roam-backlink-point b)
+                              :count 1)
+                        entries))))))))
+    (nreverse entries)))
+
+(defun my/org-roam--upstream-locate-link (file target-id)
+  "在 FILE 中定位指向 TARGET-ID 的 `[[id:...]]' 链接起点，找不到返回 nil。
+数据库里的 pos 可能过期（文件改过），所以重新扫一遍文件。"
+  (when (and file target-id)
+    (with-temp-buffer
+      (insert-file-contents file)
+      (goto-char (point-min))
+      (let (found)
+        (while (and (not found)
+                    (search-forward (format "id:%s" target-id) nil t))
+          (setq found
+                (save-excursion
+                  (goto-char (match-beginning 0))
+                  (skip-chars-backward "[]")
+                  (point))))
+        found))))
+
+(defun my/org-roam--upstream-visit (entry &optional other-window)
+  "打开上游条目 ENTRY，并把光标落到那处引用链接上。"
+  (let* ((file (plist-get entry :file))
+         (pos (or (my/org-roam--upstream-locate-link
+                   file (plist-get entry :target))
+                  (plist-get entry :point)))
+         (buffer (if other-window
+                     (find-file-other-window file)
+                   (find-file file))))
+    (with-current-buffer buffer
+      (when (and pos (<= (point-min) pos) (<= pos (point-max)))
+        (goto-char pos)
+        (org-fold-show-context)))
+    buffer))
+
+(defun my/org-roam-find-upstream (&optional other-window)
+  "列出并选择「引用了当前文件」的上游文件，然后打开它。
+用法与 `org-roam-node-find' 一致：minibuffer 选择，候选显示格式相同，
+右侧注解显示被引用的目标节点标题（多次引用显示 ×N）。
+带前缀参数时在其他窗口打开。"
+  (interactive "P")
+  (let* ((entries (my/org-roam-upstream-entries))
+         (ids (mapcar (lambda (e) (org-roam-node-id (plist-get e :node))) entries))
+         (table (make-hash-table :test #'equal)))
+    (dolist (e entries)
+      (puthash (org-roam-node-id (plist-get e :node)) e table))
+    (if (null entries)
+        (message "当前文件没有上级引用")
+      (let ((node
+             (let ((org-roam-node-annotation-function
+                    (lambda (n)
+                      (let ((e (gethash (org-roam-node-id n) table)))
+                        (if e
+                            (format "→ %s%s"
+                                    (or (plist-get e :target-title) "?")
+                                    (if (> (plist-get e :count) 1)
+                                        (format " (×%s)" (plist-get e :count))
+                                      ""))
+                          "")))))
+               (org-roam-node-read nil
+                                  (lambda (n) (member (org-roam-node-id n) ids))
+                                  nil
+                                  t
+                                  "Upstream: "))))
+        (my/org-roam--upstream-visit (gethash (org-roam-node-id node) table)
+                                      other-window)))))
 
 
 ;;---------------------------------------------------------------------------
